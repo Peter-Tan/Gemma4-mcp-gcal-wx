@@ -178,8 +178,7 @@ gemma_outfit/
 │   ├── register_task.ps1          # Register Windows Task Scheduler job
 │   ├── dry_run.ps1                # Manual test (no toast)
 │   ├── one_time_auth.ps1          # Google OAuth interactive setup
-│   ├── bootstrap_locations.py     # Pre-populate location cache
-│   └── check_vram*.py             # VRAM analysis utilities
+│   └── bootstrap_locations.py     # Pre-populate location cache
 │
 ├── skills/
 │   ├── mcp-skills.md              # MCP patterns guide (general + this repo)
