@@ -1,0 +1,11 @@
+[project]
+name = "mcp-google-calendar"
+version = "0.1.0"
+description = "Google Calendar MCP server — list events for outfit recommendations"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp[cli]>=1.0",
+    "google-api-python-client>=2.100",
+    "google-auth-oauthlib>=1.2",
+    "google-auth-httplib2>=0.2",
+]

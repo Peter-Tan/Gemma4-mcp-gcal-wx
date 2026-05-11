@@ -1,0 +1,9 @@
+[project]
+name = "mcp-accuweather"
+version = "0.1.0"
+description = "AccuWeather MCP server — location search + daily forecast"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp[cli]>=1.0",
+    "httpx>=0.27",
+]

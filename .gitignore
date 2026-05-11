@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.env
+credentials/*.json
+credentials/*.tokens
+data/*.sqlite
+logs/*.log
+*.egg-info/
+memo.txt
+mcp_servers/accuweather/location_cache.sqlite
