@@ -1,7 +1,6 @@
-"""Pre-populate AccuWeather location cache for common locations.
+"""Pre-populate OpenWeatherMap location cache for common locations.
 
-Run once interactively to save 3 of the daily 50 API calls on every
-subsequent nightly run.
+Run once interactively to cache geocoding results.
 
 Usage:
     python scripts/bootstrap_locations.py
@@ -18,11 +17,11 @@ sys.path.insert(0, str(_PROJECT_ROOT))
 from dotenv import load_dotenv
 load_dotenv(_PROJECT_ROOT / ".env")
 
-from mcp_servers.accuweather.server import search_location
+from mcp_servers.openweathermap.server import search_location
 
 
 async def main():
-    queries = ["Taipei", "Taoyuan", "Beitou", "Zhongli"]
+    queries = ["Taipei", "Taoyuan", "台北", "桃園"]
     for q in queries:
         print(f"Searching: {q}")
         try:

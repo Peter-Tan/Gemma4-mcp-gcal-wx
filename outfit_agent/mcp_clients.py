@@ -1,13 +1,16 @@
 import logging
 import os
+import sys
 from contextlib import AsyncExitStack
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from outfit_agent.config import ACCUWEATHER_API_KEY, GCP_OAUTH_CREDENTIALS
+from outfit_agent.config import OPENWEATHERMAP_API_KEY, GCP_OAUTH_CREDENTIALS
 
 log = logging.getLogger(__name__)
+
+_PYTHON = sys.executable
 
 
 async def open_sessions(
@@ -16,7 +19,7 @@ async def open_sessions(
     base_env = {k: v for k, v in os.environ.items()}
 
     gcal_params = StdioServerParameters(
-        command="python",
+        command=_PYTHON,
         args=["-m", "mcp_servers.google_calendar.server"],
         env={
             **base_env,
@@ -24,11 +27,11 @@ async def open_sessions(
         },
     )
     weather_params = StdioServerParameters(
-        command="python",
-        args=["-m", "mcp_servers.accuweather.server"],
+        command=_PYTHON,
+        args=["-m", "mcp_servers.openweathermap.server"],
         env={
             **base_env,
-            "ACCUWEATHER_API_KEY": ACCUWEATHER_API_KEY,
+            "OPENWEATHERMAP_API_KEY": OPENWEATHERMAP_API_KEY,
         },
     )
 
@@ -38,11 +41,11 @@ async def open_sessions(
     await gcal.initialize()
     log.info("Google Calendar MCP ready.")
 
-    log.info("Starting AccuWeather MCP ...")
+    log.info("Starting OpenWeatherMap MCP ...")
     wx_r, wx_w = await stack.enter_async_context(stdio_client(weather_params))
     wx = await stack.enter_async_context(ClientSession(wx_r, wx_w))
     await wx.initialize()
-    log.info("AccuWeather MCP ready.")
+    log.info("OpenWeatherMap MCP ready.")
 
     return gcal, wx
 
@@ -70,7 +73,7 @@ async def aggregate_tools(
         routing[prefixed] = (gcal, t.name)
 
     for t in wx_tools.tools:
-        prefixed = f"accuweather__{t.name}"
+        prefixed = f"openweathermap__{t.name}"
         schema = {
             "type": "function",
             "function": {

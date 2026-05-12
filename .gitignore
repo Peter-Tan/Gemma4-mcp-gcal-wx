@@ -8,3 +8,4 @@ logs/*.log
 *.egg-info/
 memo.txt
 mcp_servers/accuweather/location_cache.sqlite
+mcp_servers/openweathermap/location_cache.sqlite

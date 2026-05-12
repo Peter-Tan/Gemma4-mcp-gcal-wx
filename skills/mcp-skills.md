@@ -159,35 +159,104 @@ result = await session.call_tool(real_name, arguments)
 
 ## Part 4: Patterns Used in This Repo
 
-Specific patterns applied to the AccuWeather and Google Calendar MCP servers in this project.
+Specific patterns applied to the OpenWeatherMap and Google Calendar MCP servers in this project.
 
-### 1. AccuWeather Location Caching (50 calls/day limit)
+### 1. OpenWeatherMap Geocoding Pitfalls (learned the hard way)
 
-AccuWeather's free tier allows only 50 API calls per day. Since location keys never change (北投 is always key `"315078"`), we cache them in SQLite to avoid wasting quota:
+OpenWeatherMap's geocoding API (`/geo/1.0/direct`) has significant issues with Chinese location names:
+
+```
+"北投"  → 陂头 (CN)     ✗ Wrong country entirely
+"中壢"  → Nakazato (JP)  ✗ Wrong country entirely
+"桃園"  → 延平鄉 (TW)   ✗ Right country, wrong location
+```
+
+**Root cause:** The geocoding API treats Chinese queries as global search and often matches mainland China or Japan locations first. Even filtering results by `country == "TW"` doesn't help when the API returns no Taiwan results at all.
+
+**Solution:** Try the query as-is first (works for English), then retry with `,TW` appended to force Taiwan results:
 
 ```python
-# mcp_servers/accuweather/server.py
+# mcp_servers/openweathermap/server.py
+hits = []
+for q in (query, f"{query},TW"):
+    r = await _client.get(
+        f"{BASE}/geo/1.0/direct",
+        params={"q": q, "limit": 5, "appid": API_KEY},
+    )
+    results = r.json()
+    tw_hits = [h for h in results if h.get("country") == "TW"]
+    if tw_hits:
+        hits = tw_hits
+        break
+```
+
+**Best practice for this project:** Use English names for fallback locations (`"Beitou"`, `"Zhongli"`) — these geocode correctly on the first try. Chinese names from calendar events get the `,TW` fallback.
+
+### 2. OpenWeatherMap Forecast Aggregation (3-hour → daily)
+
+The free-tier 5-day forecast API (`/data/2.5/forecast`) returns 3-hour intervals, not daily summaries. The MCP server aggregates them:
+
+```python
+# mcp_servers/openweathermap/server.py
+by_date: dict[str, list] = defaultdict(list)
+for entry in data["list"]:
+    date_str = entry["dt_txt"][:10]
+    by_date[date_str].append(entry)
+
+entries = by_date[target_date]
+return {
+    "temp_min_c": round(min(e["main"]["temp_min"] for e in entries), 1),
+    "temp_max_c": round(max(e["main"]["temp_max"] for e in entries), 1),
+    "rain_chance": round(max(e.get("pop", 0) * 100 for e in entries)),
+    "wind_kmh": round(max(e["wind"]["speed"] * 3.6 for e in entries), 1),
+    "humidity": round(sum(e["main"]["humidity"] for e in entries) / len(entries)),
+    "condition": dominant_condition,  # most frequent weather description
+}
+```
+
+**Key conversions:**
+- `pop` (probability of precipitation): 0–1 float → multiply by 100 for percentage
+- `wind.speed`: m/s → multiply by 3.6 for km/h
+- `temp_min`/`temp_max`: already in °C with `units=metric`
+- `condition`: most frequent `weather[0]["description"]` across all 3-hour entries
+
+**Why not One Call API 3.0?** It provides daily forecasts directly but requires a separate "One Call by Call" subscription — even the free tier needs explicit enrollment at https://openweathermap.org/price. The 5-day/3-hour API works with any free API key.
+
+### 3. Why We Switched from AccuWeather to OpenWeatherMap
+
+| | AccuWeather | OpenWeatherMap |
+|---|---|---|
+| Free tier quota | 50 calls/day | Unlimited (forecast endpoint) |
+| Location model | Proprietary location keys | lat/lon coordinates |
+| Forecast accuracy | District-level keys gave wildly different temps than city-level (北投區: 17–22°C vs 台北市: 20–26°C for the same day) | lat/lon based, consistent with the app |
+| Geocoding | Reliable for Taiwan with bilingual fallback | Unreliable for Chinese names without `,TW` suffix |
+| API tiers | Free tier returns lower-resolution daily data | Free 3-hour data aggregates to accurate daily |
+
+**The AccuWeather accuracy problem:** AccuWeather assigns different forecast models to district-level vs city-level location keys. 北投區 (key `315073`) returned 17–22°C while 台北市 (key `4-315078_1_AL`) returned 20–26°C for the same day — the AccuWeather app showed the city-level data. This discrepancy made the outfit recommendations unreliable.
+
+### 4. Location Caching (shared pattern)
+
+Both AccuWeather and OpenWeatherMap servers use the same caching pattern — geocoding results are permanent (a city's coordinates never change), so we cache them in SQLite:
+
+```python
 CACHE_DB = Path(__file__).parent / "location_cache.sqlite"
 
 @mcp.tool()
 async def search_location(query: str) -> dict:
     cached = _cache_get(query)
     if cached:
-        return cached  # 0 API calls — key is permanent
+        return cached  # 0 API calls
 
-    # Only hits AccuWeather API on first-ever lookup for this query
-    hits = await _call_accuweather_search(query)
-    _cache_put(query, hits[0])
-    return hits[0]
+    # ... call geocoding API ...
+    _cache_put(query, result)
+    return result
 ```
 
-**What gets cached:** `search_location` results (location key, name, lat/lon) — these never change.
+**What gets cached:** Geocoding results (name, lat/lon, country) — these never change.
 
 **What does NOT get cached:** `daily_forecast` results — weather changes daily, must always call the API.
 
-**Quota math:** 2 forecasts/night (北投 + 中壢) = 2 API calls/day. Location lookups are free after first run. Well within the 50/day limit.
-
-### 2. Google Calendar OAuth (headless nightly runs)
+### 5. Google Calendar OAuth (headless nightly runs)
 
 The Calendar MCP server must authenticate with Google. Challenge: the nightly Task Scheduler run is headless (no browser). Solution: separate one-time interactive auth from runtime token refresh.
 
@@ -217,28 +286,28 @@ def _run_auth_flow():
 - Auth script: `scripts/one_time_auth.ps1` — run once after fresh setup
 - Runtime: token auto-refreshes via refresh_token, no user interaction needed
 
-### 3. Pre-fetch vs Agentic (why we chose pre-fetch)
+### 6. Pre-fetch vs Agentic (why we chose pre-fetch)
 
 This project tried both orchestration modes:
 
 | | Agentic (original) | Pre-fetch (current) |
 |---|---|---|
 | How | Gemma decides which tools to call each round | Python calls all tools upfront, feeds data to Gemma once |
-| Runtime | ~56s (6-7 model rounds) | ~23s (1 model round) |
+| Runtime | ~56s (6-7 model rounds) | ~28s (1 model round) |
 | Reliability | Occasional tool-name hallucination, argument parsing errors | Deterministic — tools called with exact parameters |
 | Batching | Model often called 1 tool/round despite prompting for batching | N/A — all calls sequential in Python (fast, ~1s total) |
 
 **Why pre-fetch wins for this use case:** The tool-calling pattern is identical every night (calendar → locations → forecasts → recommend). There's no decision-making needed about *which* tools to use. Pre-fetch eliminates 5-6 unnecessary model inference rounds.
 
-### 4. Calendar Location → AccuWeather District Extraction
+### 7. Calendar Location → District Extraction
 
-Google Calendar events often have full addresses that AccuWeather can't resolve:
+Google Calendar events often have full addresses that weather APIs can't resolve:
 
 ```
 "北護大•杏一饗生活廣場, 112台灣臺北市北投區明德路365號"
 ```
 
-AccuWeather needs a district name like `"北投區"`. We extract it with regex before querying weather:
+We extract the district name with regex before querying weather:
 
 ```python
 # outfit_agent/orchestrator.py
@@ -253,36 +322,13 @@ def _extract_district(location: str) -> str:
 ```
 
 ```
-"112台灣臺北市北投區明德路365號"  →  "北投區"  ✓ AccuWeather resolves this
+"112台灣臺北市北投區明德路365號"  →  "北投區"  ✓
 "320台灣桃園市中壢區中北路200號"  →  "中壢區"  ✓
 "北投區溫泉路"                    →  "北投區"  ✓ (fallback pattern)
 "Taipei 101"                      →  "Taipei 101" (no match, passed as-is)
 ```
 
-### 5. AccuWeather Bilingual Search (en-us → zh-tw fallback)
-
-AccuWeather's `/cities/TW/search` endpoint works better with English names, but calendar events contain Chinese. Solution: try English first, fall back to Chinese:
-
-```python
-# mcp_servers/accuweather/server.py
-@mcp.tool()
-async def search_location(query: str) -> dict:
-    for lang in ("en-us", "zh-tw"):
-        r = await _client.get(
-            f"{BASE}/locations/v1/cities/TW/search",
-            params={"apikey": API_KEY, "q": query, "language": lang, "alias": "Always"},
-        )
-        hits = r.json()
-        if hits:
-            break
-```
-
-**Why this order:**
-- `"Beitou"` → found in en-us (first try)
-- `"北投區"` → not found in en-us, found in zh-tw (second try)
-- `alias=Always` enables matching romanized alternate names
-
-### 6. Credential Security (lessons from this project)
+### 8. Credential Security (lessons from this project)
 
 We originally used `npx -y @cocal/google-calendar-mcp` — a third-party npm package that handled our Google OAuth tokens. This meant:
 - Unknown code had access to our calendar credentials
@@ -298,17 +344,17 @@ We originally used `npx -y @cocal/google-calendar-mcp` — a third-party npm pac
 | What can the token access? | `calendar.readonly` only — cannot modify or delete events |
 | Runtime dependencies | Pure Python, no Node.js/npm needed |
 
-### 7. Fallback Locations (when calendar has no events)
+### 9. Fallback Locations (when calendar has no events)
 
 When tomorrow has no events (or events have no location field), the orchestrator still needs to query weather somewhere useful:
 
 ```python
 # outfit_agent/orchestrator.py
 if not locations_to_query:
-    locations_to_query = list(FALLBACK_LOCATIONS)  # ["北投", "中壢"]
+    locations_to_query = list(FALLBACK_LOCATIONS)  # ["Beitou", "Zhongli"]
 ```
 
-`FALLBACK_LOCATIONS` in `outfit_agent/locations.py` represents the user's common commute locations. This ensures the system always produces a weather-aware recommendation, even on days with no scheduled events.
+`FALLBACK_LOCATIONS` in `outfit_agent/locations.py` represents the user's common commute locations. English names are used because OpenWeatherMap's geocoding handles them most reliably (see Pattern 1).
 
 ---
 
@@ -324,16 +370,16 @@ run_outfit.py (entry point)
   ├── Google Calendar MCP (custom server)
   │     └── google-api-python-client → googleapis.com
   │
-  ├── AccuWeather MCP (custom server)
-  │     ├── httpx → dataservice.accuweather.com
-  │     └── location_cache.sqlite (avoid repeat lookups)
+  ├── OpenWeatherMap MCP (custom server)
+  │     ├── httpx → api.openweathermap.org
+  │     └── location_cache.sqlite (cached geocoding results)
   │
   └── Orchestrator
         ├── run_prefetch() — production path
         │     1. Fetch calendar events
         │     2. Extract districts from locations
-        │     3. Search AccuWeather for each district
-        │     4. Fetch weather forecasts
+        │     3. Geocode each district via OpenWeatherMap
+        │     4. Fetch 3-hour forecasts, aggregate to daily
         │     5. Format all data into one prompt
         │     6. Single LLM generation → outfit recommendation
         │
@@ -346,8 +392,10 @@ run_outfit.py (entry point)
 | Decision | Why |
 |---|---|
 | Custom MCP servers (not npm packages) | Full control over credentials, no third-party trust |
-| Pre-fetch over agentic | 23s vs 56s; small model unreliable at tool formatting |
-| SQLite location cache | AccuWeather free tier = 50 calls/day; locations are permanent |
+| OpenWeatherMap over AccuWeather | AccuWeather district-level forecasts were inaccurate; OWM lat/lon model is consistent |
+| Pre-fetch over agentic | 28s vs 56s; small model unreliable at tool formatting |
+| SQLite geocoding cache | Coordinates never change; saves API calls on every run |
+| English fallback locations | OpenWeatherMap geocoding unreliable for Chinese names without `,TW` |
 | Regex district extraction | Calendar addresses are too specific for weather APIs |
 | stdio transport | Local-only, no network exposure, subprocess lifecycle management |
 | No thinking mode | Gemma 4 E4B thinking consumed all token budget; removing it: 2.2min → 23s |
@@ -357,7 +405,8 @@ run_outfit.py (entry point)
 | File | Role in MCP architecture |
 |---|---|
 | `mcp_servers/google_calendar/server.py` | MCP server: Google Calendar tools |
-| `mcp_servers/accuweather/server.py` | MCP server: weather tools + cache |
+| `mcp_servers/openweathermap/server.py` | MCP server: weather geocoding + forecast + cache |
+| `mcp_servers/accuweather/server.py` | MCP server: (deprecated, kept for reference) |
 | `outfit_agent/mcp_clients.py` | MCP client: spawns servers, manages sessions |
 | `outfit_agent/orchestrator.py` | Consumes MCP tools via pre-fetch or agentic loop |
 | `outfit_agent/gemma_client.py` | LLM inference (not MCP, but the consumer of MCP data) |

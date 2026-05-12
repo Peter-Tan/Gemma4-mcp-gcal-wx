@@ -1,3 +1,3 @@
-FALLBACK_LOCATIONS = ["北投", "中壢"]
+FALLBACK_LOCATIONS = ["Beitou", "Zhongli"]
 
-BOOTSTRAP_QUERIES = ["北投", "中壢", "Beitou", "Zhongli"]
+BOOTSTRAP_QUERIES = ["Beitou", "Zhongli", "北投", "中壢", "Taipei"]
